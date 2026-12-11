@@ -105,7 +105,10 @@ self.addEventListener("fetch", e => {
         let r;
         try { r = await fetch(req.url, { mode: "cors", credentials: "omit" }); }
         catch (_) { r = await fetch(req); }
-        if (r && (r.ok || r.type === "opaque")) { cache.put(req.url, r.clone()); trimAudio(cache, 400); }
+        if (r && (r.ok || r.type === "opaque")) {
+          try { await cache.put(req.url, r.clone()); } catch (_) {}
+          try { await trimAudio(cache, 400); } catch (_) {}
+        }
         if (r && r.ok) return await withRange(req, r.clone());
         return r;
       } catch (_) {
