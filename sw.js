@@ -1,6 +1,7 @@
 /* مصحف الحفظ — Service Worker: التطبيق يشتغل أوفلاين */
 const V = "qh-shell-v2";
 const AUDIO = "qh-audio-v1";
+const TAFSIR = "qh-tafsir-v1";
 const CORE = ["./", "./index.html"];
 
 self.addEventListener("install", e => {
@@ -10,7 +11,7 @@ self.addEventListener("install", e => {
 self.addEventListener("activate", e => {
   e.waitUntil((async () => {
     const ks = await caches.keys();
-    await Promise.all(ks.filter(k => k !== V && k !== AUDIO).map(k => caches.delete(k)));
+    await Promise.all(ks.filter(k => k !== V && k !== AUDIO && k !== TAFSIR).map(k => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -89,6 +90,23 @@ self.addEventListener("fetch", e => {
         return r;
       } catch (_) {
         return (await caches.match("./index.html")) || new Response("أوفلاين", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+    })());
+    return;
+  }
+
+  /* التفسير من الـAPI: كاش أول عشان يشتغل أوفلاين بعد أول عرض */
+  if (url.hostname === "api.alquran.cloud") {
+    e.respondWith((async () => {
+      const cache = await caches.open(TAFSIR);
+      const hit = await cache.match(req.url, { ignoreSearch: true });
+      if (hit) return hit;
+      try {
+        const r = await fetch(req);
+        if (r && r.ok) { try { await cache.put(req.url, r.clone()); } catch (_) {} }
+        return r;
+      } catch (_) {
+        return new Response(JSON.stringify({ code: 0, status: "offline" }), { status: 503, headers: { "content-type": "application/json" } });
       }
     })());
     return;
