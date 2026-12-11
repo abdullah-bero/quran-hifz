@@ -1,5 +1,5 @@
 /* مصحف الحفظ — Service Worker: التطبيق يشتغل أوفلاين */
-const V = "qh-shell-v1";
+const V = "qh-shell-v2";
 const AUDIO = "qh-audio-v1";
 const CORE = ["./", "./index.html"];
 
@@ -63,6 +63,20 @@ self.addEventListener("fetch", e => {
 
   /* التطبيق نفسه: من الكاش الأول، وبعدين الشبكة */
   if (url.origin === location.origin && (req.mode === "navigate" || /\.(html|js|json|css)$/i.test(url.pathname) || url.pathname.endsWith("/"))) {
+    /* صفحة التطبيق: الشبكة الأول (عشان أي نسخة جديدة تظهر فورًا)، والكاش بديل أوفلاين */
+    if (req.mode === "navigate") {
+      e.respondWith((async () => {
+        try {
+          const r = await fetch(req);
+          if (r && r.ok) { const c = await caches.open(V); c.put("./index.html", r.clone()); }
+          return r;
+        } catch (_) {
+          return (await caches.match("./index.html")) || (await caches.match(req, { ignoreSearch: true })) ||
+            new Response("أوفلاين", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
+        }
+      })());
+      return;
+    }
     e.respondWith((async () => {
       const hit = await caches.match(req, { ignoreSearch: true });
       if (hit) {
