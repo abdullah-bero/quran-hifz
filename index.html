@@ -156,6 +156,7 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .fayah.cur .w.on{color:var(--accent)}
 
 #btnReset{height:54px;padding:0 12px;font-size:13px;color:var(--muted)}
+.w.skip{color:var(--muted)!important;opacity:.8}
 @media(max-width:440px){.micbar{gap:6px}.micbar .ghost{padding:0 9px;font-size:12px}#btnReset{font-size:11.5px}}
 
 #lisText{max-height:62vh;overflow-y:auto;overscroll-behavior:contain;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent 100%)}
@@ -905,6 +906,7 @@ function renderMem() {
     html += `<span class="${cls}" id="fayah-${i}" data-a="${i}">${ayahHTML(i)}</span> `;
   }
   list.innerHTML = html;
+  paintSkip();
   $("#heardText").textContent = sessionRaw;
   $("#btnPeek").textContent = showAll ? "إخفاء النص" : "إظهار الكل";
   setHintText();
@@ -963,24 +965,24 @@ function paintPartial() {
   if (showAll) { el.querySelectorAll(".w").forEach(w => { w.classList.remove("hid"); w.classList.remove("on"); }); return; }
   /* علامة الغلط مالهاش لازمة على آية خلصت — كانت بتفضل حمراء للأبد */
   document.querySelectorAll(".fayah:not(.cur) .w.err").forEach(w => w.classList.remove("err"));
-  const res = matchAyah(curNorm(), normWords(sessionRaw), consumedPos);
   const toks = ayahTokens(aIdx);
   const hint = S.hideMode === "all" ? 0 : Math.min(S.hint, toks.length);
   // آية اتفتحت (يدويًا أو بالقراءة) ما تتخفيش تاني وهي الحالية
-  const show = sessionDone.has(aIdx) ? toks.length : Math.max(hint, res.reach || res.matched);
+  const show = sessionDone.has(aIdx) ? toks.length : Math.max(hint, curReach);
   const errK = (mistake && mistake.i === aIdx) ? mistake.k : -1;
   el.querySelectorAll(".w[data-i]").forEach(w => {
     const k = +w.dataset.i;
     const visible = k < show || k === errK;
     w.classList.toggle("hid", !visible);
     w.classList.toggle("err", k === errK);
+    w.classList.toggle("skip", k !== errK && skipSet.has(aIdx + ":" + k));
     w.classList.toggle("on", visible && k === show - 1 && show > hint && k !== errK);
   });
   const total = toks.length;
   const isMuq = toks.length === 1 && MUQ.has(toks[0].norm);
   if (aIdx < curSurah().ayahs.length) {
-    $("#memHint").textContent = isMuq ? `الآية ${ar(aIdx + 1)}` : res.matched > 0
-      ? `الآية ${ar(aIdx + 1)} · ${ar(Math.min(res.matched, total))} من ${ar(total)} كلمة`
+    $("#memHint").textContent = isMuq ? `الآية ${ar(aIdx + 1)}` : show > 0
+      ? `الآية ${ar(aIdx + 1)} · ${ar(Math.min(show, total))} من ${ar(total)} كلمة`
       : (S.hideMode === "all" ? `الآية ${ar(aIdx + 1)} مخفية — اقرأها من حفظك` : "اقرأ من حفظك — الكلمات هتظهر واحدة واحدة");
     if (mistake && mistake.i === aIdx) $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
   }
@@ -1005,6 +1007,133 @@ function advanceView(from) {
   renderProg();
   scrollCurrent();
   return true;
+}
+
+/* ---------- متتبع الموضع على مستوى الصفحة ----------
+   بيمطابق آخر الكلام المسموع مع كلمات الصفحة كلها كسلسلة واحدة (مش آية آية)،
+   بمحاذاة ديناميكية بأوزان: تطابق +١٠، كلمة زيادة في المسموع −٢،
+   كلمة ناقصة في المحفوظ −٥، وكلمة مختلفة −٩. عشان كده التكرار والرجوع لورا
+   بيتحلوا طبيعي، ومفيش حواجز بين الآيات. */
+let curReach = 0;                 /* كلمات الآية الحالية اللي عدّت */
+let skipSet = new Set();          /* "آية:كلمة" للكلمات اللي اتخطت — بتظهر رمادي */
+
+function pageWordList() {
+  const out = [];
+  const total = curSurah().ayahs.length;
+  const pg = renderedPage >= 0 ? renderedPage : pageOf(aIdx);
+  for (let i = 0; i < total; i++) {
+    if (pageOf(i) !== pg) continue;
+    const toks = ayahNorm(i);
+    for (let k = 0; k < toks.length; k++) out.push({ a: i, k, w: toks[k] });
+  }
+  return out;
+}
+
+function trackPage(heardWords) {
+  const page = pageWordList();
+  if (!page.length || heardWords.length < 2) return null;
+  const aStart = page.findIndex(x => x.a === aIdx);
+  if (aStart < 0) return null;
+  const aLen = page.filter(x => x.a === aIdx).length;
+  const cur = aStart + Math.max(0, Math.min(curReach, aLen - 1));
+  const lo = Math.max(0, cur - 12), hi = Math.min(page.length, cur + 34);
+  const tw = page.slice(lo, hi), n = tw.length;
+  const m = Math.min(heardWords.length, 40);
+  const hw = heardWords.slice(heardWords.length - m);
+  const MATCH = 10, MIS = -9, GT = 5, GH = 2;
+  const f = [], bt = [];
+  for (let i = 0; i <= n; i++) { f.push(new Int32Array(m + 1)); bt.push(new Uint8Array(m + 1)); }
+  /* البداية حرة: القارئ ممكن يبدأ من أي مكان في النافذة. القفز لقدام بعيد
+     بيكلّف عقوبة محدودة (١٨) عشان مايقفزش لكلمة متشابهة بعيدة بكلمة واحدة. */
+  const curOff = cur - lo;
+  for (let i = 0; i <= n; i++) { f[i][0] = -6 * Math.min(Math.max(0, i - curOff), 3); bt[i][0] = 1; }
+  for (let j = 1; j <= m; j++) { f[0][j] = f[0][j - 1] - GH; bt[0][j] = 2; }
+  for (let i = 1; i <= n; i++) {
+    const t = tw[i - 1].w;
+    for (let j = 1; j <= m; j++) {
+      const ok = wordMatch(hw[j - 1], t);
+      let best = f[i - 1][j - 1] + (ok ? MATCH : MIS), dir = 0;
+      const u = f[i - 1][j] - GT; if (u > best) { best = u; dir = 1; }
+      const l = f[i][j - 1] - GH; if (l > best) { best = l; dir = 2; }
+      f[i][j] = best; bt[i][j] = dir;
+    }
+  }
+  /* النهاية حرة كمان: الكلمات اللي بعد آخر تطابق مش بتتحسب — من غير كده
+     المحاذاة كانت بتفضّل تقفز لكلمة متشابهة في آخر النافذة. */
+  let bi = 0, bs = -1e9;
+  for (let ii = 0; ii <= n; ii++) if (f[ii][m] > bs) { bs = f[ii][m]; bi = ii; }
+  let i = bi, j = m, lastTw = -1, lastHw = -1, pairs = 0;
+  const skipped = [];
+  while (i > 0 || j > 0) {
+    const dir = (i > 0 && j > 0) ? bt[i][j] : (i > 0 ? 1 : 2);
+    if (dir === 0) {
+      if (wordMatch(hw[j - 1], tw[i - 1].w)) {
+        if (lastTw < 0) { lastTw = i - 1; lastHw = j - 1; }
+        pairs++;
+      }
+      i--; j--;
+    } else if (dir === 1) {
+      if (lastTw >= 0) skipped.push(tw[i - 1]);   /* كلمة عدّت من غير ما تتسمع */
+      i--;
+    } else j--;
+  }
+  if (lastTw < 0 || pairs < 2) return null;
+  const cell = tw[lastTw];
+  return { a: cell.a, k: cell.k + 1, lastHi: lastHw, matched: pairs, skipped };
+}
+
+function applyTrack(tr, heardLen) {
+  let opened = 0;
+  const pg = pageOf(aIdx);
+  /* الآيات اللي قبل الآية الحالية على نفس الصفحة: خلصت — ما تفضلش مخفية */
+  for (let i = 0; i < tr.a; i++) {
+    if (pageOf(i) !== pg) continue;
+    if (!sessionDone.has(i)) { openAyah(i); opened++; } else markDone(i);
+  }
+  tr.skipped.forEach(w => skipSet.add(w.a + ":" + w.k));
+  aIdx = tr.a;
+  curReach = tr.k;
+  /* الآية اتكملت (كل كلماتها اتسمعت أو اتخطت)؟ تتفتح والمؤشر يمشي للي بعدها.
+     آخر آية في الصفحة بنقلبها بمجرد ما توصل الكلمة الأخيرة. */
+  const total = curSurah().ayahs.length;
+  if (aIdx < total) {
+    const len = ayahNorm(aIdx).length;
+    const lastOnPage = aIdx + 1 >= total || pageOf(aIdx + 1) !== pageOf(aIdx);
+    const nearEnd = lastOnPage && len >= 3 && curReach >= len - 1 && tr.lastHi >= 0 && tr.lastHi === heardLen - 1;
+    if (curReach >= len || nearEnd) { openAyah(aIdx); aIdx++; curReach = 0; opened++; }
+  }
+  return opened;
+}
+
+/* الرجوع لورا: المحاذاة بتمشي لقدام بس، فلو المستخدم رجع قرأ آية فاتت
+   بنلقطها من آخر الكلام وبنرجّع المؤشر — بتأكيد مرتين عشان مايتنطّش. */
+function backJump(words) {
+  if (words.length < 4 || aIdx < 1) return null;
+  const tail = words.slice(-14);
+  let best = null;
+  for (let i = 0; i < aIdx; i++) {
+    if (pageOf(i) !== pageOf(aIdx)) continue;
+    const t = ayahNorm(i);
+    /* بناخد آخر الكلام بس، ولازم التطابق يوصل لآخره —
+       يعني ده اللي بيقراه دلوقتي، مش كلام قديم لسه في النص التراكمي */
+    const seg = tail.slice(-(t.length + 4));
+    const r = matchProgress(t, seg, 0);
+    if (r.matched >= Math.max(3, t.length - 1) && r.lastHi >= seg.length - 2) {
+      if (!best || r.matched > best.matched) best = { i, matched: r.matched, reach: r.reach };
+    }
+  }
+  return best;
+}
+
+/* الكلمات المتخطاة تبان رمادي */
+function paintSkip() {
+  document.querySelectorAll("#flowList .fayah").forEach(ay => {
+    const a = +ay.dataset.a;
+    ay.querySelectorAll(".w[data-i]").forEach(w => {
+      const on = skipSet.has(a + ":" + (+w.dataset.i)) && !w.classList.contains("err");
+      w.classList.toggle("skip", on);
+    });
+  });
 }
 
 function feedHeard(rawText) {
@@ -1056,60 +1185,38 @@ function feedHeard(rawText) {
   }
   const total = curSurah().ayahs.length;
   let opened = 0, lastRes = null;
-  while (aIdx < total) {
-    const target = curNorm();
+  const ay0 = curSurah().ayahs[aIdx];
+  const isMuqNow = !!ay0 && ay0.t.trim().split(/\s+/).length === 1 && MUQ.has(normalizeAr(ay0.t));
+  if (isMuqNow) {
     /* الآية المقطعة (الم، كهيعص…): نقارن حروفها باللي اتسمع.
        أسماء الحروف بتتدمج هنا بس — «يا» في آية عادية كلمة مش حرف. */
-    const ay0 = curSurah().ayahs[aIdx];
-    const isMuq0 = !!ay0 && ay0.t.trim().split(/\s+/).length === 1 && MUQ.has(normalizeAr(ay0.t));
-    let res;
-    if (isMuq0) {
-      const base = Math.max(0, consumedPos);
-      const tailM = expandMuq(mergeLetterNames(words.slice(base)));
-      let k = 0, lastW = -1, started = false;
-      for (let w = 0; w < tailM.length; w++) {
-        if (tailM[w] === target[k]) { started = true; k++; lastW = w; if (k >= target.length) break; }
-        else if (started) break;                 /* لازم الحروف متتالية */
-      }
-      res = { matched: k, reach: k, endIdx: lastW >= 0 ? base + lastW + 1 : base, lastHi: lastW >= 0 ? base + lastW : -1, firstHi: base, span: k };
-    } else {
-      res = matchAyah(target, words, consumedPos);
+    const target = curNorm();
+    const base = Math.max(0, consumedPos);
+    const tailM = expandMuq(mergeLetterNames(words.slice(base)));
+    let k = 0, lastW = -1, started = false;
+    for (let w = 0; w < tailM.length; w++) {
+      if (tailM[w] === target[k]) { started = true; k++; lastW = w; if (k >= target.length) break; }
+      else if (started) break;                 /* لازم الحروف متتالية */
     }
-    lastRes = res;
-    const need = target.length;   // الآية تتكمل لما كل كلماتها تتطابق أو تتخطى
-    /* آخر آية في الصفحة: نتسامح في الكلمة الأخيرة عشان نقلب الصفحة فورًا
-       من غير ما نستنى أول كلمات الآية اللي بعدها (كان ده سبب التأخير) */
-    const lastOnPage = aIdx + 1 >= total || pageOf(aIdx + 1) !== pageOf(aIdx);
-    const lastWordDone = res.lastHi >= 0 && res.lastHi === words.length - 1;
-    const nearEnd = lastOnPage && need >= 3 && res.reach >= need - 1 && lastWordDone;
-    if ((res.reach >= need && res.matched >= Math.min(2, need)) || nearEnd) {
-      openAyah(aIdx);
-      consumedPos = res.endIdx;
-      aIdx++;
-      opened++;
-      if (aIdx < total) {
-        const nx = document.getElementById("fayah-" + aIdx);
-        if (nx) nx.classList.add("cur");
-      }
-      if (opened > 25) break;
-    } else {
-      // لو بدأ من نص السورة أو عدّى آية: نبحث في الآيتين اللي بعدها
-      let jumped = false;
-      for (let k = 1; k <= 3 && aIdx + k < total; k++) {
-        const t2 = ayahNorm(aIdx + k);
-        const r2 = matchAyah(t2, words, consumedPos);
-        if (r2.matched >= Math.max(3, Math.ceil(t2.length * 0.7))) {
-          document.getElementById("fayah-" + aIdx)?.classList.remove("cur");
-          /* اللي عدّيناه ما يفضلش مخفي للأبد — اللي بعده اتقرا، يبقى خلص */
-          for (let sk = aIdx; sk < aIdx + k; sk++) openAyah(sk);
-          aIdx = aIdx + k;
-          mistake = null; lastMismatch = null;
-          document.getElementById("fayah-" + aIdx)?.classList.add("cur");
-          jumped = true;
-          break;
-        }
-      }
-      if (!jumped) break;
+    curReach = k;
+    lastRes = { matched: k, reach: k, endIdx: lastW >= 0 ? base + lastW + 1 : base,
+                lastHi: lastW >= 0 ? base + lastW : -1, firstHi: base, span: k };
+    if (k >= target.length) { openAyah(aIdx); consumedPos = lastRes.endIdx; aIdx++; opened++; }
+  } else {
+    const tr = trackPage(words);
+    const back = backJump(words);
+    if (back) {
+      if (back.i === locateCand) locateHits++; else { locateCand = back.i; locateHits = 1; }
+    } else locateHits = 0;
+    if (back && locateHits >= 2) {
+      /* رجع لآية فاتت: نروح معاه */
+      aIdx = back.i; curReach = back.reach;
+      consumedPos = Math.max(0, words.length - 12);
+      mistake = null; lastMismatch = null; locateHits = 0;
+      lastRes = { matched: back.matched, reach: back.reach, lastHi: words.length - 1, endIdx: words.length, firstHi: 0, span: back.matched };
+    } else if (tr && tr.matched > 0) {
+      opened = applyTrack(tr, words.length);
+      lastRes = { matched: tr.matched, reach: tr.k, lastHi: tr.lastHi, endIdx: tr.lastHi + 1, firstHi: 0, span: 0 };
     }
   }
   // مفيش حاجة اتطابقت: ندوّر على الآية اللي هو بيقراها فعلًا في السورة كلها
@@ -1825,6 +1932,7 @@ function setMode(m) {
 
 function loadSurah(i) {
   sIdx = i; mistake = null; lastMismatch = null; consumedPos = 0; sessionRaw = ""; clearAyahCache();
+  curReach = 0; skipSet.clear();
   $("#surahSel").value = i;
   if (mode === "listen") { hardStopAll(); lisIdx = 0; renderLis(); warmListen(0); }
   else {
@@ -1891,7 +1999,7 @@ function goPage(dir) {
     if (lisPlaying) playAyah(idx); else { renderLis(); markLis(idx); }
     $("#lisNow").innerHTML = `<b>${esc(s.name)}</b> · آية ${ar(s.ayahs[idx].n)} · صفحة ${ar(pg)}`;
   } else {
-    aIdx = idx; consumedPos = 0; clearMistake(); renderMem();
+    aIdx = idx; consumedPos = 0; curReach = 0; skipSet.clear(); clearMistake(); renderMem();
     $("#memHint").textContent = `صفحة ${ar(pg)}`;
   }
 }
@@ -1912,7 +2020,7 @@ $("#flowList").addEventListener("click", e => {
   if (isNaN(i)) return;
   if (listening) {                       /* أثناء التسميع: الضغط ينقل الموضع */
     document.getElementById("fayah-" + aIdx)?.classList.remove("cur");
-    aIdx = i; consumedPos = 0; renderMem();
+    aIdx = i; consumedPos = 0; curReach = 0; skipSet.clear(); renderMem();
     return;
   }
   openAyahSheet(i);                      /* من غير وضع شغال: خيارات الآية */
@@ -2052,7 +2160,7 @@ function openAyahSheet(i) {
   const s = curSurah(), a = s.ayahs[i];
   if (!a) return;
   /* التظليل على الصفحة يمشي مع الشيت: الآية اللي اتضغط عليها هي الحالية */
-  aIdx = i; consumedPos = 0; renderMem();
+  aIdx = i; consumedPos = 0; curReach = 0; skipSet.clear(); renderMem();
   $("#asTitle").textContent = `${s.name} · آية ${ar(a.n)}`;
   $("#asText").textContent = a.t;
   $("#scrim").classList.add("on");
@@ -2118,7 +2226,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1742";
+const BUILD_ID = "1212.1746";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
@@ -2756,6 +2864,8 @@ async function selfTest() {
   feedHeard(bq);
   ok("كلمة ناقصة في المحفوظ: المطابقة عدّت الآية بدل ما تقف", aIdx >= 3, "aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
   ok("كلمة ناقصة: الآية ٢ اتفتحت", progSet().includes(1), "prog=" + progSet().join(","));
+  ok("كلمة ناقصة: الكلمات المتخطاة ظاهرة رمادي", document.querySelectorAll("#flowList .w.skip").length >= 2,
+     "skip=" + document.querySelectorAll("#flowList .w.skip").length);
   /* نرجّع الحالة زي ما كانت عشان الاختبار اللي بعده */
   loadSurah(QURAN.findIndex(s => s.n === 112));
   aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
@@ -3121,6 +3231,8 @@ async function selfTest() {
 }
 
 window.__app = { feedHeard, loadSurah, setMode, wordMatch, matchProgress, normalizeAr, normWords, tokenize, renderMem,
+  setSession(v) { sessionStarted = !!v; if (v) sessionDone.clear(); renderMem(); },
+  get curReach() { return curReach; }, get skipped() { return [...skipSet]; },
   get aIdx() { return aIdx; }, get S() { return S; }, get PROG() { return PROG; }, get QURAN() { return QURAN; } };
 
 /* ---------- اختبار ضغط المشغّل (?audiotest=4) ---------- */
