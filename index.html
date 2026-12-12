@@ -1935,7 +1935,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1503";
+const BUILD_ID = "1212.1518";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
@@ -2032,7 +2032,8 @@ function computeRange() {
     while (st > 0 && pageOf(st - 1) === pg) st--;
     return kind === "page" ? [st, endOfPageIdx(i)] : [i, endOfPageIdx(i)];
   }
-  const list = kind === "juz" ? (BOUNDS.juz || []) : (BOUNDS.hizb || []);
+  /* BOUNDS.hizb فيه ٢٤٠ حد = أرباع الحزب؛ الحزب الحقيقي كل رابع حد (٦٠ حزب) */
+  const list = kind === "juz" ? (BOUNDS.juz || []) : (BOUNDS.hizb || []).filter((_, k) => k % 4 === 0);
   if (!list.length) return [0, last];
   const key = s.n + ":" + s.ayahs[i].n;
   const [startKey, nextKey] = blockOf(list, key);
