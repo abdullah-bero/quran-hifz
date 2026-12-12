@@ -712,24 +712,31 @@ function wordMatch(heard, target) {
 
 /* أطول بداية من الآية تتطابق بالترتيب داخل الكلام، مع السماح بتخطي كلمات مش مفهومة */
 function matchProgress(targetWords, heardWords, from) {
-  const MAX_SKIP = 3;
+  const MAX_SKIP = 3;        /* كلمات زيادة في المسموع (ضوضاء/تلعثم) */
+  /* كلمات ناقصة في المحفوظ: محرك التعرف بيسقط كلمة أو القارئ بينسى.
+     من غير ده الآية كانت بتقفل للأبد عند أول كلمة ناقصة. */
+  const MAX_TSKIP = Math.min(3, Math.max(1, Math.floor(targetWords.length / 2)));
   /* بنجرّب أكتر من نقطة بداية: لو المستخدم قال استعاذة أو كرر كلام قبل الآية،
      البداية الثابتة كانت بترجّع صفر والآية تفضل مقفولة. */
   const startLimit = Math.min(heardWords.length - 1, from + 6);
-  let best = { matched: 0, endIdx: from, span: 0, firstHi: -1, lastHi: -1 };
+  let best = { matched: 0, reach: 0, endIdx: from, span: 0, firstHi: -1, lastHi: -1, tskipped: 0 };
   for (let st = from; st <= startLimit; st++) {
-    let ti = 0, hi = st, matched = 0, lastHi = -1, firstHi = -1, skip = 0;
+    let ti = 0, hi = st, matched = 0, lastHi = -1, firstHi = -1, skip = 0, tskip = 0;
     while (ti < targetWords.length && hi < heardWords.length) {
       if (wordMatch(heardWords[hi], targetWords[ti])) {
         if (firstHi < 0) firstHi = hi;
         matched++; lastHi = hi; ti++; hi++; skip = 0;
+      } else if (tskip < MAX_TSKIP && ti + 1 < targetWords.length && wordMatch(heardWords[hi], targetWords[ti + 1])) {
+        ti++; tskip++;                 /* كلمة واحدة ناقصة في المحفوظ */
+      } else if (tskip + 2 <= MAX_TSKIP && ti + 2 < targetWords.length && wordMatch(heardWords[hi], targetWords[ti + 2])) {
+        ti += 2; tskip += 2;           /* كلمتين ناقصين ورا بعض (المحرك بيسقطهم مع بعض) */
       } else if (skip < MAX_SKIP) { skip++; hi++; }
       else break;
     }
-    if (matched > best.matched) {
-      best = { matched, endIdx: lastHi >= 0 ? lastHi + 1 : st, span: lastHi - firstHi + 1, firstHi, lastHi };
+    if (matched > best.matched || (matched === best.matched && ti > best.reach)) {
+      best = { matched, reach: ti, endIdx: lastHi >= 0 ? lastHi + 1 : st, span: lastHi - firstHi + 1, firstHi, lastHi, tskipped: tskip };
     }
-    if (best.matched >= targetWords.length) break;
+    if (best.reach >= targetWords.length) break;
   }
   return best;
 }
@@ -960,7 +967,7 @@ function paintPartial() {
   const toks = ayahTokens(aIdx);
   const hint = S.hideMode === "all" ? 0 : Math.min(S.hint, toks.length);
   // آية اتفتحت (يدويًا أو بالقراءة) ما تتخفيش تاني وهي الحالية
-  const show = sessionDone.has(aIdx) ? toks.length : Math.max(hint, res.matched);
+  const show = sessionDone.has(aIdx) ? toks.length : Math.max(hint, res.reach || res.matched);
   const errK = (mistake && mistake.i === aIdx) ? mistake.k : -1;
   el.querySelectorAll(".w[data-i]").forEach(w => {
     const k = +w.dataset.i;
@@ -1064,18 +1071,18 @@ function feedHeard(rawText) {
         if (tailM[w] === target[k]) { started = true; k++; lastW = w; if (k >= target.length) break; }
         else if (started) break;                 /* لازم الحروف متتالية */
       }
-      res = { matched: k, endIdx: lastW >= 0 ? base + lastW + 1 : base, lastHi: lastW >= 0 ? base + lastW : -1, firstHi: base, span: k };
+      res = { matched: k, reach: k, endIdx: lastW >= 0 ? base + lastW + 1 : base, lastHi: lastW >= 0 ? base + lastW : -1, firstHi: base, span: k };
     } else {
       res = matchAyah(target, words, consumedPos);
     }
     lastRes = res;
-    const need = target.length;   // الآية تتكمل لما كل كلماتها تتطابق
+    const need = target.length;   // الآية تتكمل لما كل كلماتها تتطابق أو تتخطى
     /* آخر آية في الصفحة: نتسامح في الكلمة الأخيرة عشان نقلب الصفحة فورًا
        من غير ما نستنى أول كلمات الآية اللي بعدها (كان ده سبب التأخير) */
     const lastOnPage = aIdx + 1 >= total || pageOf(aIdx + 1) !== pageOf(aIdx);
     const lastWordDone = res.lastHi >= 0 && res.lastHi === words.length - 1;
-    const nearEnd = lastOnPage && need >= 3 && res.matched >= need - 1 && lastWordDone;
-    if (res.matched >= need || nearEnd) {
+    const nearEnd = lastOnPage && need >= 3 && res.reach >= need - 1 && lastWordDone;
+    if ((res.reach >= need && res.matched >= Math.min(2, need)) || nearEnd) {
       openAyah(aIdx);
       consumedPos = res.endIdx;
       aIdx++;
@@ -1137,31 +1144,33 @@ function feedHeard(rawText) {
     const tgt = curNorm();
     const from = lastRes.lastHi >= 0 ? lastRes.lastHi + 1 : consumedPos;
     const tailW = words.slice(from);
-    const want = tgt[lastRes.matched];
+    const want = tgt[lastRes.reach];
     const w0 = tailW[0] || "", w1 = tailW[1] || "";
     /* الكلمة الصح موجودة بعد الكلمة الغلط على طول؟ يبقى ده غلط محرك التعرف مش المستخدم —
        ما نعلّمش حمراء ولا نوقف. */
     const soonRight = !!want && words.slice(from + 1, from + 5).some(w => wordMatch(w, want));
     const wasForgiven = !!forgiven && forgiven.from === from && forgiven.w === w0;
-    if (want && w0.length >= 3 && !wordMatch(w0, want) && !soonRight && !wasForgiven) {
+    /* كلمة بتعيد اللي قبلها = تلعثم أو تكرار محرك التعرف، مش غلط في الحفظ */
+    const stutter = words.slice(Math.max(0, from - 4), from).some(w => w === w0);
+    if (want && w0.length >= 3 && !wordMatch(w0, want) && !soonRight && !wasForgiven && !stutter) {
       /* كلمتين ورا بعض مش متطابقة = غلط مؤكد.
          أو كلمة واحدة طويلة (٤ حروف وأكتر) ظهرت في نتيجتين ورا بعض = غلط مؤكد برضه.
          كده بنوقف عند أول كلمة غلط بدل ما نستنى الكلمة اللي بعدها. */
       const pair = tailW.length >= 2 && w1.length >= 3;
-      const stable = !!(lastMismatch && lastMismatch.k === lastRes.matched && lastMismatch.w === w0);
+      const stable = !!(lastMismatch && lastMismatch.k === lastRes.reach && lastMismatch.w === w0);
       /* كلمة جديدة (النص كبر) وطويلة (٤ حروف وأكتر) = نوقف فورًا من غير ما نستنى اللي بعدها */
       const fresh = words.length > lastHeardLen && w0.length >= 4;
       /* كلمة اتكمّلت دلوقتي (كانت ناقصة في النتيجة اللي فاتت) وطويلة ومش مطابقة = غلط فورًا */
       const completed = w0 === words[words.length - 1] && !!prevLastWord &&
         w0.length > prevLastWord.length && w0.indexOf(prevLastWord) === 0;
       if (pair || fresh || completed || (w0.length >= 4 && stable)) {
-        mistake = { i: aIdx, k: lastRes.matched, heard: w0, h: from, t: Date.now() };
+        mistake = { i: aIdx, k: lastRes.reach, heard: w0, h: from, t: Date.now() };
         forgiven = null;
         $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
         micState("err", "غلط في الكلمة دي — صحّح وكمّل");
         armMistakeTimer();
       }
-      lastMismatch = { k: lastRes.matched, w: w0 };
+      lastMismatch = { k: lastRes.reach, w: w0 };
     } else {
       lastMismatch = null;
     }
@@ -1187,7 +1196,7 @@ function feedHeard(rawText) {
 /* ---------- التعرف على الصوت ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, restartTimer = null, watchTimer = null,
-    lastResultAt = 0, recActive = false, restartFails = 0, baseHeard = "";
+    lastResultAt = 0, recActive = false, restartFails = 0, baseHeard = "", lastFinalText = "";
 
 function micState(kind, text) {
   const el = $("#micState");
@@ -1219,7 +1228,9 @@ function scheduleRestart(ms) {
   restartTimer = setTimeout(() => {
     if (!listening) return;
     if (recActive) return;
-    baseHeard = sessionRaw;            // منضيّعش الكلام اللي اتسمع قبل إعادة التشغيل
+    /* منضيّعش الكلام اللي اتسمع قبل إعادة التشغيل، بس ناخد المقطوع النهائي
+       بدل آخر نتيجة لحظية — كانت هي سبب إن الجملة الأخيرة تتقال مرتين. */
+    baseHeard = (lastFinalText && sessionRaw.startsWith(lastFinalText)) ? lastFinalText : sessionRaw;
     try {
       if (!rec) make();
       else { rec.start(); recActive = true; }
@@ -1244,9 +1255,15 @@ function make() {
   r.onresult = ev => {
     if (rec !== r) return;
     lastResultAt = Date.now(); recActive = true; restartFails = 0;
-    let out = "";
-    for (let i = 0; i < ev.results.length; i++) out += ev.results[i][0].transcript + " ";
+    let out = "", fin = "";
+    for (let i = 0; i < ev.results.length; i++) {
+      const alt = ev.results[i] && ev.results[i][0];
+      if (!alt) continue;
+      out += alt.transcript + " ";
+      if (ev.results[i].isFinal) fin += alt.transcript + " ";   /* النهائي بس — اللحظي بيتكرر بعد إعادة التشغيل */
+    }
     out = (baseHeard + " " + out).trim();
+    lastFinalText = (baseHeard + " " + fin).trim();
     if (out) { micState("ok", "بيسمع… سامع كلام."); feedHeard(out); }
   };
   r.onerror = ev => {
@@ -2101,7 +2118,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1731";
+const BUILD_ID = "1212.1742";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
@@ -2728,6 +2745,17 @@ async function selfTest() {
   const stuckHidden = [...document.querySelectorAll(".fayah")].filter(el => +el.dataset.a < aIdx && el.querySelector(".w.hid")).map(el => el.dataset.a);
   ok("تكرار النص: مفيش آية مخفية قبل الحالية", stuckHidden.length === 0, "hidden=" + stuckHidden.join(","));
   ok("تكرار النص: مفيش علامة حمراء على آية خلصت", document.querySelectorAll(".fayah:not(.cur) .w.err").length === 0);
+
+  /* سيناريو السكرين التاني: محرك التعرف أسقط «بالغيب ويقيمون» — الآية ما تقفلش للأبد */
+  loadSurah(QURAN.findIndex(s => s.n === 2));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[2] = []; sessionDone.clear();
+  sessionStarted = true; mistake = null; lastMismatch = null; lastHeardLen = 0; lastLastWord = ""; forgiven = null; renderMem();
+  const bq = "الم يم ذلك الكتاب لا ريب فيه هدى هدى للمتقين الذين يؤمنون الذين يؤمنون الصلاه وانا رزقناهم ينفقون";
+  const bqw = bq.split(" ");
+  for (let bw = 3; bw <= bqw.length; bw += 2) feedHeard(bqw.slice(0, bw).join(" "));
+  feedHeard(bq);
+  ok("كلمة ناقصة في المحفوظ: المطابقة عدّت الآية بدل ما تقف", aIdx >= 3, "aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
+  ok("كلمة ناقصة: الآية ٢ اتفتحت", progSet().includes(1), "prog=" + progSet().join(","));
   /* نرجّع الحالة زي ما كانت عشان الاختبار اللي بعده */
   loadSurah(QURAN.findIndex(s => s.n === 112));
   aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
@@ -2856,7 +2884,7 @@ async function selfTest() {
     ok("التسميع: أرقام الآيات ظاهرة", !!num && getComputedStyle(num).visibility === "visible", num ? getComputedStyle(num).visibility : "لا يوجد رقم");
     sessionStarted = false; renderMem(); }
   /* المطابقة مابقتش جشعة: أكتر من ٣ كلمات غلط ورا بعض = وقفة */
-  { const r = matchProgress(["قل","هو","الله"], ["قل","كذا","كذا","كذا","كذا","هو","الله"], 0);
+  { const r = matchProgress(["قل","هو","الله"], ["قل","كذا","كذا","كذا","كذا"], 0);
     ok("المطابقة: مابتقفزش أكتر من ٣ كلمات", r.matched === 1, "matched=" + r.matched); }
   /* آخر آية في الصفحة تتقفل والكلمة الأخيرة لسه ماوصلتش → الصفحة تتقلب فورًا */
   { const prevS = sIdx; loadSurah(1); let b = -1;
