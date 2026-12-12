@@ -78,7 +78,8 @@ self.addEventListener("fetch", e => {
       e.respondWith((async () => {
         const cache = await caches.open(V);
         const cached = await cache.match("./index.html");
-        const netP = fetch(req).then(async r => {
+        /* لازم نعمل طلب جديد بالرابط: fetch(req) على طلب تنقّل بيرمي خطأ في المتصفح */
+        const netP = fetch(req.url, { cache: "no-store", credentials: "same-origin" }).then(async r => {
           if (r && r.ok) {
             try {
               const fresh = await r.clone().text();
