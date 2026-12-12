@@ -1,8 +1,16 @@
 /* مصحف الحفظ — Service Worker: التطبيق يشتغل أوفلاين */
-const V = "qh-shell-v2";
+const V = "qh-shell-v3";
 const AUDIO = "qh-audio-v1";
 const TAFSIR = "qh-tafsir-v1";
 const CORE = ["./", "./index.html"];
+
+/* بنبلّغ كل الصفحات المفتوحة إن فيه نسخة جديدة في الكاش */
+async function notifyShell() {
+  try {
+    const cs = await self.clients.matchAll({ type: "window" });
+    cs.forEach(c => c.postMessage({ type: "qh-shell-updated" }));
+  } catch (_) {}
+}
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -64,17 +72,28 @@ self.addEventListener("fetch", e => {
 
   /* التطبيق نفسه: من الكاش الأول، وبعدين الشبكة */
   if (url.origin === location.origin && (req.mode === "navigate" || /\.(html|js|json|css)$/i.test(url.pathname) || url.pathname.endsWith("/"))) {
-    /* صفحة التطبيق: الشبكة الأول (عشان أي نسخة جديدة تظهر فورًا)، والكاش بديل أوفلاين */
+    /* صفحة التطبيق: بتفتح فورًا من الكاش، والتحديث بيحصل في الخلفية.
+       لو الملف اللي على السيرفر اتغيّر، بنبلّغ الصفحة فتجدّد نفسها لوحدها. */
     if (req.mode === "navigate") {
       e.respondWith((async () => {
-        try {
-          const r = await fetch(req);
-          if (r && r.ok) { const c = await caches.open(V); c.put("./index.html", r.clone()); }
+        const cache = await caches.open(V);
+        const cached = await cache.match("./index.html");
+        const netP = fetch(req).then(async r => {
+          if (r && r.ok) {
+            try {
+              const fresh = await r.clone().text();
+              const old = cached ? await cached.clone().text() : "";
+              if (!old || old !== fresh) {
+                await cache.put("./index.html", r.clone());     /* نكتب بس لو اتغيّر */
+                if (old) notifyShell();
+              }
+            } catch (_) {}
+          }
           return r;
-        } catch (_) {
-          return (await caches.match("./index.html")) || (await caches.match(req, { ignoreSearch: true })) ||
-            new Response("أوفلاين", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
-        }
+        }).catch(() => null);
+        if (cached) { netP; return cached; }          /* فتح فوري من الكاش */
+        const r = await netP;
+        return r || new Response("أوفلاين", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
       })());
       return;
     }
