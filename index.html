@@ -1480,6 +1480,7 @@ async function queueNext(tok) {
   src.start(at);
   sources.push(src);
   liveSegs.push({ start: at, end: at + buf.duration });
+  if (liveSegs.length > 24) liveSegs.shift();
   /* الحالة بتتغيّر بس في اللحظة اللي الجزء الجديد يبدأ فيها فعلاً */
   const startDelay = Math.max(0, (at - actx.currentTime) * 1000);
   aTimeout(() => {
@@ -1627,7 +1628,11 @@ function syncSettings() {
 
 function setMode(m) {
   mode = m;
-  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  document.querySelectorAll(".tabs button").forEach(b => {
+    const on = b.dataset.mode === m;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
   $("#paneMem").classList.toggle("hidden", m !== "memorize");
   $("#paneLis").classList.toggle("hidden", m !== "listen");
   $("#paneSet").classList.toggle("hidden", m !== "settings");
@@ -1750,6 +1755,7 @@ $("#repeatAyah").addEventListener("change", e => { S.repeat = e.target.checked; 
 $("#reciterSel").addEventListener("change", e => { S.reciter = e.target.value; saveS(); hardStopAll(); if (mode === "listen") playAyah(Math.max(0, lisIdx)); });
 
 document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { try { closeSheets(); } catch (_) {} return; }
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   if (e.key === "ArrowLeft") $("#btnNextAyah").click();
   if (e.key === "ArrowRight") $("#btnPrevAyah").click();
@@ -1929,7 +1935,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1459";
+const BUILD_ID = "1212.1503";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
