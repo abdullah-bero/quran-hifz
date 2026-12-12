@@ -658,7 +658,7 @@ const progSet = () => (PROG[progKey()] || (PROG[progKey()] = []));
 /* ---------- الحروف المقطعة: أسماء الحروف -> حروف ---------- */
 const LETTER_NAMES = {
   "الف": "ا", "الفا": "ا", "لام": "ل", "ميم": "م", "صاد": "ص", "را": "ر", "راء": "ر",
-  "طا": "ط", "طاء": "ط", "سين": "س", "كاف": "ك", "ياء": "ي", "عين": "ع",
+  "طا": "ط", "طاء": "ط", "سين": "س", "كاف": "ك", "يا": "ي", "ياء": "ي", "عين": "ع",
   "حا": "ح", "حاء": "ح", "قاف": "ق", "نون": "ن", "ها": "ه", "هاء": "ه",
   "تاء": "ت", "ثاء": "ث", "جيم": "ج", "دال": "د", "ذال": "ذ", "زاى": "ز", "زا": "ز",
   "شين": "ش", "ضاد": "ض", "ظا": "ظ", "ظاء": "ظ", "غين": "غ", "فا": "ف", "فاء": "ف", "واو": "و"
@@ -893,7 +893,7 @@ function paintPartial() {
   const el = document.getElementById("fayah-" + aIdx);
   if (!el || !el.classList.contains("cur")) return;
   if (showAll) { el.querySelectorAll(".w").forEach(w => { w.classList.remove("hid"); w.classList.remove("on"); }); return; }
-  const res = matchProgress(curNorm(), heardWords(sessionRaw), consumedPos);
+  const res = matchProgress(curNorm(), normWords(sessionRaw), consumedPos);
   const toks = ayahTokens(aIdx);
   const hint = S.hideMode === "all" ? 0 : Math.min(S.hint, toks.length);
   // آية اتفتحت (يدويًا أو بالقراءة) ما تتخفيش تاني وهي الحالية
@@ -937,13 +937,25 @@ function feedHeard(rawText) {
   const idxAtStart = aIdx;
   sessionRaw = rawText;
   $("#heardText").textContent = rawText;
-  const words = heardWords(rawText);
+  const words = normWords(rawText);   /* من غير دمج أسماء الحروف: «يا» كلمة عادية */
   if (words.length < consumedPos) consumedPos = 0;
   const total = curSurah().ayahs.length;
   let opened = 0;
   while (aIdx < total) {
     const target = curNorm();
-    const res = matchProgress(target, words, consumedPos);
+    /* الآية المقطعة (الم، كهيعص…): نقارن حروفها باللي اتسمع.
+       أسماء الحروف بتتدمج هنا بس — «يا» في آية عادية كلمة مش حرف. */
+    const ay0 = curSurah().ayahs[aIdx];
+    const isMuq0 = !!ay0 && ay0.t.trim().split(/\s+/).length === 1 && MUQ.has(normalizeAr(ay0.t));
+    let res;
+    if (isMuq0) {
+      const tailM = expandMuq(mergeLetterNames(words.slice(Math.max(0, consumedPos))));
+      let k = 0;
+      for (const ch of tailM) { if (k < target.length && ch === target[k]) k++; }
+      res = { matched: k, endIdx: words.length, lastHi: words.length - 1, firstHi: 0, span: words.length };
+    } else {
+      res = matchProgress(target, words, consumedPos);
+    }
     const need = target.length;   // الآية تتكمل لما كل كلماتها تتطابق
     /* آخر آية في الصفحة: نتسامح في الكلمة الأخيرة عشان نقلب الصفحة فورًا
        من غير ما نستنى أول كلمات الآية اللي بعدها (كان ده سبب التأخير) */
@@ -1917,7 +1929,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1457";
+const BUILD_ID = "1212.1459";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
