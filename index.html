@@ -1289,6 +1289,7 @@ function feedHeard(rawText) {
   document.querySelectorAll(".fayah.cur").forEach(e => { if (e !== cur) e.classList.remove("cur"); });
   if (cur) cur.classList.add("cur");
   paintPartial();
+  paintSkip();
   renderProg();
   if (aIdx >= total) {
     $("#memHint").textContent = "تمت السورة ✓ — بنكمّل على السورة اللي بعدها";
@@ -2226,7 +2227,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1746";
+const BUILD_ID = "1212.1749";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
