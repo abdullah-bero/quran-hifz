@@ -734,6 +734,31 @@ function matchProgress(targetWords, heardWords, from) {
   return best;
 }
 
+/* مطابقة الآية مع تصحيح التأخر: محرك التعرف بيرجّع الكلام مكرر،
+   فالمؤشر بيتأخر عن الكلام الحقيقي. لو مفيش مطابقة عند المؤشر، بنجرّب من آخر الكلام. */
+function matchAyah(targetWords, heardWords, from) {
+  const res = matchProgress(targetWords, heardWords, from);
+  if (heardWords.length - from > 8) {
+    const r2 = matchProgress(targetWords, heardWords, Math.max(0, heardWords.length - 24));
+    if (r2.matched > res.matched) return r2;
+  }
+  return res;
+}
+
+/* الكلام الجديد بيطابق آية بعد الآية الحالية؟ (المستخدم ساب الكلمة الغلط وكمّل)
+   بيرجّع { i, base } أو null. */
+function forwardJump(words) {
+  const total = curSurah().ayahs.length;
+  const base = Math.max(0, words.length - 24);
+  if (words.length - base < 3) return null;
+  for (let k = 1; k <= 3 && aIdx + k < total; k++) {
+    const t2 = ayahNorm(aIdx + k);
+    const r2 = matchProgress(t2, words, base);
+    if (r2.matched >= Math.max(3, Math.ceil(t2.length * 0.7))) return { i: aIdx + k, base };
+  }
+  return null;
+}
+
 /* البحث عن الآية اللي بتتقرأ: نقارن آخر الكلمات ببداية كل آية في السورة */
 let lastLocate = 0, locateCand = -1, locateHits = 0;
 function locateAyah(words) {
@@ -747,6 +772,14 @@ function locateAyah(words) {
     if (r.matched > score) { score = r.matched; best = i; span = r.span; }
   }
   return { best, score, span };
+}
+
+/* الكلام الأخير بيطابق آية معينة بقوة؟ (بنستخدمه للرجوع لورا زي ما بنروح لقدام) */
+function strongLocate(words) {
+  if (words.length < 4) return null;
+  const hit = locateAyah(words);
+  if (!(hit.score >= 4 && hit.span === hit.score)) return null;
+  return hit;
 }
 
 /* ---------- التقدم ---------- */
@@ -795,8 +828,23 @@ function scheduleNextSurah() {
 }
 
 /* ---------- عرض السورة كصفحة متصلة ---------- */
-let mistake = null, lastMismatch = null, lastHeardLen = 0, lastLastWord = "";          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
+let mistake = null, lastMismatch = null, lastHeardLen = 0, lastLastWord = "", mistakeTimer = 0;
+let forgiven = null;   /* {from,w} — كلمة غلط سامحناها بعد ٦ ثواني عشان التسميع ما يعلّقش */          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
 let sessionStarted = false;   /* أول ما يفتح التطبيق: النص ظاهر — الإخفاء يبدأ لما هو يبدأ التسميع */
+/* الوقفة ما تبقاش دائمة لو السكوت طال أو مفيش نتائج جديدة وصلت */
+function armMistakeTimer() {
+  clearTimeout(mistakeTimer);
+  mistakeTimer = setTimeout(() => {
+    if (!mistake) return;
+    mistake = null; lastMismatch = null;
+    try { paintPartial(); renderProg(); } catch (_) {}
+    try { micState("ok", "بيسمع… كمّل"); } catch (_) {}
+  }, 6500);
+}
+function clearMistake() {
+  clearTimeout(mistakeTimer);
+  if (mistake) { mistake = null; lastMismatch = null; }
+}
 function ayahHTML(i) {
   const toks = ayahTokens(i);
   /* التلميح بيتحسب من إعداداته بس — التقدم المحفوظ مالوش علاقة بإظهار الآية */
@@ -866,7 +914,7 @@ function syncFlow() {
     if (isNaN(i)) return;
     if (i === aIdx || i < aIdx) {
       if (!el.querySelector(".w[data-i]")) el.innerHTML = ayahHTML(i);   /* كان سطر مختصر */
-      if (i < aIdx) el.querySelectorAll(".w.hid").forEach(w => w.classList.remove("hid"));
+      if (i < aIdx) el.querySelectorAll(".w").forEach(w => { w.classList.remove("hid"); w.classList.remove("on"); w.classList.remove("err"); });
     }
   });
 }
@@ -896,7 +944,7 @@ function openAyah(i) {
   const el = document.getElementById("fayah-" + i);
   if (el) {
     el.classList.add("done");
-    el.querySelectorAll(".w").forEach(w => { w.classList.remove("hid"); w.classList.remove("on"); });
+    el.querySelectorAll(".w").forEach(w => { w.classList.remove("hid"); w.classList.remove("on"); w.classList.remove("err"); });
   }
   lastOpenAt = Date.now();
 }
@@ -906,7 +954,9 @@ function paintPartial() {
   const el = document.getElementById("fayah-" + aIdx);
   if (!el || !el.classList.contains("cur")) return;
   if (showAll) { el.querySelectorAll(".w").forEach(w => { w.classList.remove("hid"); w.classList.remove("on"); }); return; }
-  const res = matchProgress(curNorm(), normWords(sessionRaw), consumedPos);
+  /* علامة الغلط مالهاش لازمة على آية خلصت — كانت بتفضل حمراء للأبد */
+  document.querySelectorAll(".fayah:not(.cur) .w.err").forEach(w => w.classList.remove("err"));
+  const res = matchAyah(curNorm(), normWords(sessionRaw), consumedPos);
   const toks = ayahTokens(aIdx);
   const hint = S.hideMode === "all" ? 0 : Math.min(S.hint, toks.length);
   // آية اتفتحت (يدويًا أو بالقراءة) ما تتخفيش تاني وهي الحالية
@@ -925,6 +975,7 @@ function paintPartial() {
     $("#memHint").textContent = isMuq ? `الآية ${ar(aIdx + 1)}` : res.matched > 0
       ? `الآية ${ar(aIdx + 1)} · ${ar(Math.min(res.matched, total))} من ${ar(total)} كلمة`
       : (S.hideMode === "all" ? `الآية ${ar(aIdx + 1)} مخفية — اقرأها من حفظك` : "اقرأ من حفظك — الكلمات هتظهر واحدة واحدة");
+    if (mistake && mistake.i === aIdx) $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
   }
 }
 
@@ -957,18 +1008,44 @@ function feedHeard(rawText) {
   const prevLastWord = lastLastWord;
   lastLastWord = words.length ? words[words.length - 1] : "";
   if (words.length < consumedPos) consumedPos = 0;
-  /* فيه غلطة واقفة: مانكمّلش لحد ما الكلمة الصح تتقال */
+  /* فيه غلطة واقفة: الوقفة مؤقتة دايماً.
+     إما الكلمة الصح تتسمع، أو هو يكمّل ويقرأ آية بعدها فنروح معاه،
+     أو تعدّي ٦ ثواني فنكمّل من النص الجديد. مفيش حالة يعلّق فيها. */
   if (mistake) {
-    const want = curNorm()[mistake.k];
-    const tailW = words.slice(Math.max(0, words.length - 8));
-    const fixed = !!want && tailW.some(w => wordMatch(w, want));
-    if (!fixed) {
-      $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
-      paintPartial(); renderProg();
-      return { opened: 0, aIdx, frozen: true };
+    const want = (curNorm() || [])[mistake.k];
+    /* بندوّر في كل اللي اتسمع بعد الغلطة، مش آخر ٨ كلمات بس —
+       ده اللي كان بيخلّي الوقفة دائمة لو الكلام كمّل. */
+    const after = words.slice(Math.max(0, mistake.h != null ? mistake.h : 0));
+    const fixed = !!want && after.some(w => wordMatch(w, want));
+    const expired = Date.now() - (mistake.t || 0) > 6000;
+    let away = fixed ? null : forwardJump(words);
+    if (!fixed && !expired && !away) {
+      const hit = strongLocate(words);
+      if (hit && hit.best !== aIdx) away = { i: hit.best, base: Math.max(0, words.length - 14) };
+    }
+    if (expired && !fixed && !away) {
+      /* عدّت ٦ ثواني ومفيش تصحيح: بنسامح الكلمة ونكمّل من اللي بعدها بدل ما نعلّق */
+      forgiven = { from: mistake.h != null ? mistake.h : 0, w: mistake.heard || "" };
+    }
+    if (!fixed && !expired && !away) {
+      if (mistake.i !== aIdx) { mistake = null; lastMismatch = null; }   /* وقفة على آية قديمة: مالهاش لازمة */
+      else {
+        $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
+        paintPartial(); renderProg();
+        return { opened: 0, aIdx, frozen: true };
+      }
+    }
+    if (away) {
+      /* ساب الغلط وقرأ آية بعدها: نروح معاه ونفتح اللي بيقراه */
+      for (let sk = aIdx; sk < away.i; sk++) openAyah(sk);
+      aIdx = away.i;
+      consumedPos = away.base;
+      micState("ok", "بيسمع… كمّل من اللي إنت فيه");
+    } else {
+      micState("ok", "بيسمع… كمّل");
     }
     mistake = null; lastMismatch = null;
-    micState("ok", "بيسمع… كمّل");
+    clearTimeout(mistakeTimer);
   }
   const total = curSurah().ayahs.length;
   let opened = 0, lastRes = null;
@@ -989,7 +1066,7 @@ function feedHeard(rawText) {
       }
       res = { matched: k, endIdx: lastW >= 0 ? base + lastW + 1 : base, lastHi: lastW >= 0 ? base + lastW : -1, firstHi: base, span: k };
     } else {
-      res = matchProgress(target, words, consumedPos);
+      res = matchAyah(target, words, consumedPos);
     }
     lastRes = res;
     const need = target.length;   // الآية تتكمل لما كل كلماتها تتطابق
@@ -1011,12 +1088,15 @@ function feedHeard(rawText) {
     } else {
       // لو بدأ من نص السورة أو عدّى آية: نبحث في الآيتين اللي بعدها
       let jumped = false;
-      for (let k = 1; k <= 2 && aIdx + k < total; k++) {
+      for (let k = 1; k <= 3 && aIdx + k < total; k++) {
         const t2 = ayahNorm(aIdx + k);
-        const r2 = matchProgress(t2, words, consumedPos);
+        const r2 = matchAyah(t2, words, consumedPos);
         if (r2.matched >= Math.max(3, Math.ceil(t2.length * 0.7))) {
           document.getElementById("fayah-" + aIdx)?.classList.remove("cur");
+          /* اللي عدّيناه ما يفضلش مخفي للأبد — اللي بعده اتقرا، يبقى خلص */
+          for (let sk = aIdx; sk < aIdx + k; sk++) openAyah(sk);
           aIdx = aIdx + k;
+          mistake = null; lastMismatch = null;
           document.getElementById("fayah-" + aIdx)?.classList.add("cur");
           jumped = true;
           break;
@@ -1034,12 +1114,18 @@ function feedHeard(rawText) {
       /* مفيش رجوع لورا أبدًا، ومحتاج تأكيد مرتين على نفس الآية قبل ما ننقل التظليل */
       /* لازم ٤ كلمات متتالية متطابقة من أول الآية، ومفيش رجوع لورا */
       /* لازم الكلمات اللي طابقت تكون متتالية، مش كلمات شائعة مبعترة */
-      if (hit.best > aIdx && hit.score >= 4 && hit.span === hit.score) {
+      /* المطابقة بتشتغل في الاتجاهين: لو الكلام بقى يطابق آية فاتت، نرجع لها.
+         الرجوع محتاج تأكيد مرتين عشان مايتنطّش. */
+      if (hit.best === locateCand) locateHits++; else { locateCand = hit.best; locateHits = 1; }
+      const goForward = hit.best > aIdx && hit.score >= 4 && hit.span === hit.score;
+      const goBack = hit.best < aIdx && hit.score >= 4 && hit.span === hit.score && locateHits >= 2;
+      if (goForward || goBack) {
         document.getElementById("fayah-" + aIdx)?.classList.remove("cur");
         aIdx = hit.best;
         /* الكلام المسموع لسه فيه كل اللي اتقرأ قبل كده:
            نبدأ المطابقة من آخر ١٤ كلمة اللي اتبحث فيها، مش من الأول */
         consumedPos = Math.max(0, words.length - 14);
+        mistake = null; lastMismatch = null; forgiven = null;
         renderMem();
         const el = document.getElementById("fayah-" + aIdx);
         if (el) el.classList.add("cur");
@@ -1053,7 +1139,11 @@ function feedHeard(rawText) {
     const tailW = words.slice(from);
     const want = tgt[lastRes.matched];
     const w0 = tailW[0] || "", w1 = tailW[1] || "";
-    if (want && w0.length >= 3 && !wordMatch(w0, want)) {
+    /* الكلمة الصح موجودة بعد الكلمة الغلط على طول؟ يبقى ده غلط محرك التعرف مش المستخدم —
+       ما نعلّمش حمراء ولا نوقف. */
+    const soonRight = !!want && words.slice(from + 1, from + 5).some(w => wordMatch(w, want));
+    const wasForgiven = !!forgiven && forgiven.from === from && forgiven.w === w0;
+    if (want && w0.length >= 3 && !wordMatch(w0, want) && !soonRight && !wasForgiven) {
       /* كلمتين ورا بعض مش متطابقة = غلط مؤكد.
          أو كلمة واحدة طويلة (٤ حروف وأكتر) ظهرت في نتيجتين ورا بعض = غلط مؤكد برضه.
          كده بنوقف عند أول كلمة غلط بدل ما نستنى الكلمة اللي بعدها. */
@@ -1065,9 +1155,11 @@ function feedHeard(rawText) {
       const completed = w0 === words[words.length - 1] && !!prevLastWord &&
         w0.length > prevLastWord.length && w0.indexOf(prevLastWord) === 0;
       if (pair || fresh || completed || (w0.length >= 4 && stable)) {
-        mistake = { i: aIdx, k: lastRes.matched, heard: w0 };
+        mistake = { i: aIdx, k: lastRes.matched, heard: w0, h: from, t: Date.now() };
+        forgiven = null;
         $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
         micState("err", "غلط في الكلمة دي — صحّح وكمّل");
+        armMistakeTimer();
       }
       lastMismatch = { k: lastRes.matched, w: w0 };
     } else {
@@ -1235,6 +1327,7 @@ async function startListening() {
 function stopListening() {
   listening = false;
   mistake = null;
+  clearTimeout(mistakeTimer);
   if (sessionStarted) { sessionStarted = false; try { renderMem(); } catch (_) {} }
   recActive = false;
   clearTimeout(restartTimer);
@@ -1756,12 +1849,13 @@ $("#btnMic").addEventListener("click", () => {
 $("#btnPeek").addEventListener("click", () => {
   showAll = !showAll;
   hideAll = false;
+  clearMistake();
   renderMem();
   $("#btnPeek").textContent = showAll ? "إخفاء النص" : "إظهار الكل";
   $("#memHint").textContent = showAll ? "كل النص ظاهر — دوس «إخفاء النص» ترجع للتسميع" : "النص مخفي — اقرأ من حفظك";
 });
 $("#btnReset").addEventListener("click", () => {
-  showAll = false; hideAll = true; sessionDone.clear(); sessionStarted = true; renderMem();
+  showAll = false; hideAll = true; sessionDone.clear(); sessionStarted = true; clearMistake(); renderMem();
   $("#memHint").textContent = "كل حاجة اتخفت — اقرأ من حفظك";
 });
 $("#btnDl").addEventListener("click", downloadSurahAudio);
@@ -1780,7 +1874,7 @@ function goPage(dir) {
     if (lisPlaying) playAyah(idx); else { renderLis(); markLis(idx); }
     $("#lisNow").innerHTML = `<b>${esc(s.name)}</b> · آية ${ar(s.ayahs[idx].n)} · صفحة ${ar(pg)}`;
   } else {
-    aIdx = idx; consumedPos = 0; renderMem();
+    aIdx = idx; consumedPos = 0; clearMistake(); renderMem();
     $("#memHint").textContent = `صفحة ${ar(pg)}`;
   }
 }
@@ -1789,10 +1883,10 @@ $("#btnPrevPage").addEventListener("click", () => goPage(-1));
 $("#btnLisNextPage") && $("#btnLisNextPage").addEventListener("click", () => goPage(1));
 $("#btnLisPrevPage") && $("#btnLisPrevPage").addEventListener("click", () => goPage(-1));
 $("#btnNextAyah").addEventListener("click", () => {
-  if (aIdx < curSurah().ayahs.length - 1) { aIdx++; consumedPos = normWords(sessionRaw).length; renderMem(); }
+  if (aIdx < curSurah().ayahs.length - 1) { aIdx++; consumedPos = normWords(sessionRaw).length; clearMistake(); renderMem(); }
 });
 $("#btnPrevAyah").addEventListener("click", () => {
-  if (aIdx > 0) { aIdx--; consumedPos = normWords(sessionRaw).length; renderMem(); }
+  if (aIdx > 0) { aIdx--; consumedPos = normWords(sessionRaw).length; clearMistake(); renderMem(); }
 });
 $("#flowList").addEventListener("click", e => {
   const ay = e.target.closest(".fayah");
@@ -2007,7 +2101,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1712";
+const BUILD_ID = "1212.1731";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
@@ -2574,6 +2668,66 @@ async function selfTest() {
   ok("الغلط: علامة حمراء على الكلمة", !!document.querySelector("#fayah-" + aIdx + " .w.err"), "err=" + document.querySelectorAll(".w.err").length);
   feedHeard("قل هو الله احد الله الصمد لم يلد ولم يولد ولم يكن له كفوا احد");
   ok("الغلط: بعد التصحيح كمّل لوحده", !mistake && aIdx > aBefore, "aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
+  ok("الغلط: مفيش نقطة حمراء على آية خلصت", document.querySelectorAll(".fayah:not(.cur) .w.err").length === 0,
+     "err=" + document.querySelectorAll(".fayah:not(.cur) .w.err").length);
+
+  /* الوقفة مش دائمة: المستخدم ساب الكلمة الغلط وقرأ آية بعدها — لازم يروح معاه */
+  loadSurah(QURAN.findIndex(s => s.n === 112));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
+  sessionStarted = true; mistake = null; lastMismatch = null; lastHeardLen = 0; lastLastWord = ""; forgiven = null; renderMem();
+  feedHeard("قل هو الله احد");
+  feedHeard("قل هو الله احد الله الصمد");
+  feedHeard("قل هو الله احد الله الصمد لم يلد كلام غلط");
+  const wasFrozen = !!mistake;
+  feedHeard("قل هو الله احد الله الصمد لم يلد كلام غلط ولم يكن له كفوا احد");
+  ok("الوقفة مؤقتة: مش بتعلّق لو كمّل وقرأ آية بعدها", wasFrozen && !mistake && aIdx >= 3,
+     "frozen=" + wasFrozen + " aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
+
+  /* نفس الحاجة بس الوقفة بتفك لوحدها لو السكوت طال */
+  loadSurah(QURAN.findIndex(s => s.n === 112));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
+  sessionStarted = true; mistake = null; lastMismatch = null; lastHeardLen = 0; lastLastWord = ""; forgiven = null; renderMem();
+  feedHeard("قل هو الله احد");
+  feedHeard("قل هو الله احد الله الصمد");
+  feedHeard("قل هو الله احد الله الصمد لم يلد كلام غلط");
+  if (mistake) mistake.t = Date.now() - 9000;
+  feedHeard("قل هو الله احد الله الصمد لم يلد كلام غلط");
+  ok("الوقفة مؤقتة: بتفك لوحدها بعد ٦ ثواني", !mistake, "mistake=" + JSON.stringify(mistake));
+
+  /* المطابقة في الاتجاهين: قرأ آية بعدين رجع لآية فاتت — لازم يرجع معاه */
+  loadSurah(QURAN.findIndex(s => s.n === 112));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
+  sessionStarted = true; mistake = null; lastMismatch = null; lastHeardLen = 0; lastLastWord = ""; forgiven = null;
+  locateCand = -1; locateHits = 0; renderMem();
+  feedHeard("قل هو الله احد");
+  feedHeard("قل هو الله احد لم يلد ولم يولد");
+  const upIdx = aIdx;
+  lastLocate = 0;
+  feedHeard("قل هو الله احد لم يلد ولم يولد قل هو الله احد");
+  lastLocate = 0;
+  feedHeard("قل هو الله احد لم يلد ولم يولد قل هو الله احد");
+  ok("المطابقة في الاتجاهين: بيرجع لآية فاتت لو بقى يقراها", upIdx >= 2 && aIdx < upIdx,
+     "aIdx=" + aIdx + " up=" + upIdx);
+
+  /* محرك التعرف بيقول كلمة غلط وبعدها الصح على طول: ما نعلّمش حمراء */
+  loadSurah(QURAN.findIndex(s => s.n === 1));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[1] = []; sessionDone.clear();
+  sessionStarted = true; mistake = null; lastMismatch = null; lastHeardLen = 0; lastLastWord = ""; renderMem();
+  feedHeard("بسم الله الرحمن العظيم الرحيم");
+  ok("غلط محرك التعرف: ما نعلّمش حمراء لو الكلمة الصح بعدها", !mistake, "mistake=" + JSON.stringify(mistake));
+
+  /* سيناريو السكرين شوت: نص التعرف بيرجّع الكلام مكرر — التسميع ما يعلّقش */
+  loadSurah(QURAN.findIndex(s => s.n === 1));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[1] = []; sessionDone.clear();
+  sessionStarted = true; mistake = null; lastMismatch = null; lastHeardLen = 0; lastLastWord = ""; renderMem();
+  const dupText = "بسم الله الرحمن العظيم الرحمن الرحيم مالك يوم الدين الحمد لله رب العالمين بسم الله الرحمن الرحيم مالك يوم الدين اياك نعبد و اياك نستعين اياك نعبد واياك نستعين واياك نستعين اياك نعبد واياك نستعين اهدنا الصراط المستقيم";
+  const dupWords = dupText.split(" ");
+  for (let dw = 4; dw <= dupWords.length; dw += 3) feedHeard(dupWords.slice(0, dw).join(" "));
+  feedHeard(dupText);
+  ok("تكرار النص: التسميع كمّل ومعلقش", aIdx >= 5, "aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
+  const stuckHidden = [...document.querySelectorAll(".fayah")].filter(el => +el.dataset.a < aIdx && el.querySelector(".w.hid")).map(el => el.dataset.a);
+  ok("تكرار النص: مفيش آية مخفية قبل الحالية", stuckHidden.length === 0, "hidden=" + stuckHidden.join(","));
+  ok("تكرار النص: مفيش علامة حمراء على آية خلصت", document.querySelectorAll(".fayah:not(.cur) .w.err").length === 0);
   /* نرجّع الحالة زي ما كانت عشان الاختبار اللي بعده */
   loadSurah(QURAN.findIndex(s => s.n === 112));
   aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
