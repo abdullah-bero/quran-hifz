@@ -65,11 +65,9 @@ select{font:inherit;font-size:14px;padding:9px 12px;border-radius:12px;backgroun
 .w{transition:filter .35s ease,opacity .35s ease,color .2s}
 .w.hid{visibility:hidden;user-select:none}
 .w.on{color:var(--accent)}
-.w.err{color:#e05252;text-decoration:underline;text-underline-offset:3px}
+.w.err{color:#e05252;position:relative}
+.w.err::after{content:"";position:absolute;top:-.3em;left:50%;transform:translateX(-50%);width:5px;height:5px;border-radius:50%;background:#e05252}
 .fayah.done .anum{color:var(--accent);border-color:currentColor}
-.errlist{display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow:auto}
-.erritem{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;padding:8px 10px;border:1px solid var(--line);border-radius:10px}
-.erritem .t{color:var(--muted);font-size:11.5px}
 .w.on{color:var(--accent)}
 .micstate{display:flex;align-items:center;gap:9px;margin:10px 0 0;padding:10px 14px;border-radius:12px;font-size:12.5px;line-height:1.55;border:1px solid var(--line);background:var(--card);color:var(--muted)}
 .micstate .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:0 0 auto}
@@ -293,7 +291,6 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
   <button class="mic" id="btnMic"><span class="dot"></span><span id="micLabel">ابدأ التسميع</span></button>
   <button class="ghost" id="btnPeek">إظهار الكل</button>
   <button class="ghost" id="btnReset">إخفاء الكل</button>
-  <button class="ghost" id="btnErr">أخطاء <span id="errCount"></span></button>
 </div>
 
 <div class="player hidden" id="player">
@@ -386,12 +383,6 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
     </div>
   </section>
 <div class="scrim" id="scrim"></div>
-<div class="sheet" id="errSheet">
-  <h3>مواضع التوقف</h3>
-  <div class="errlist" id="errList"></div>
-  <button class="act ghost" id="errClear">مسح القائمة</button>
-  <button class="act ghost" id="errClose">إغلاق</button>
-</div>
 <div class="sheet" id="ayahSheet">
   <h3 id="asTitle">الآية</h3>
   <div class="shtxt" id="asText"></div>
@@ -806,31 +797,6 @@ function scheduleNextSurah() {
 
 /* ---------- عرض السورة كصفحة متصلة ---------- */
 let mistake = null;          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
-const ERR_KEY = "qh_err";
-let ERRORS = [];
-try { ERRORS = JSON.parse(localStorage.getItem(ERR_KEY) || "[]") || []; } catch (_) { ERRORS = []; }
-function saveErrors() { try { localStorage.setItem(ERR_KEY, JSON.stringify(ERRORS.slice(-200))); } catch (_) {} }
-function noteError() {
-  if (!mistake) return;
-  const ay = curSurah().ayahs[mistake.i];
-  const last = ERRORS[ERRORS.length - 1];
-  if (last && last.s === curSurah().n && last.a === (ay && ay.n) && last.w === mistake.k) return;
-  ERRORS.push({ s: curSurah().n, a: ay ? ay.n : 0, w: mistake.k, t: Date.now() });
-  saveErrors();
-  renderErrors();
-}
-function renderErrors() {
-  const box = $("#errList"), cnt = $("#errCount");
-  if (cnt) cnt.textContent = ERRORS.length ? "(" + ar(ERRORS.length) + ")" : "";
-  if (!box) return;
-  if (!ERRORS.length) { box.innerHTML = '<div class="sub" style="color:var(--muted);font-size:13px">مفيش مواضع توقف لسه.</div>'; return; }
-  box.innerHTML = ERRORS.slice().reverse().map(e => {
-    const nm = (QURAN.find(x => x.n === e.s) || {}).name || ("سورة " + e.s);
-    const t = new Date(e.t);
-    const hh = String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
-    return `<div class="erritem"><b>${esc(nm)} · آية ${ar(e.a)}</b><span class="t">الكلمة ${ar(e.w + 1)} · ${hh}</span></div>`;
-  }).join("");
-}
 let sessionStarted = false;   /* أول ما يفتح التطبيق: النص ظاهر — الإخفاء يبدأ لما هو يبدأ التسميع */
 function ayahHTML(i) {
   const toks = ayahTokens(i);
@@ -1087,7 +1053,6 @@ function feedHeard(rawText) {
     const want = tgt[lastRes.matched];
     if (want && tailW.length >= 2 && tailW[0].length >= 3 && tailW[1].length >= 3 && !wordMatch(tailW[0], want)) {
       mistake = { i: aIdx, k: lastRes.matched, heard: tailW[0] };
-      noteError();
       $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
       micState("err", "غلط في الكلمة دي — صحّح وكمّل");
     }
@@ -1782,9 +1747,6 @@ $("#btnReset").addEventListener("click", () => {
   $("#memHint").textContent = "كل حاجة اتخفت — اقرأ من حفظك";
 });
 $("#btnDl").addEventListener("click", downloadSurahAudio);
-$("#btnErr").addEventListener("click", () => { renderErrors(); $("#scrim").classList.add("on"); $("#errSheet").classList.add("on"); });
-$("#errClose").addEventListener("click", closeSheets);
-$("#errClear").addEventListener("click", () => { ERRORS = []; saveErrors(); renderErrors(); });
 $("#ckTj").addEventListener("change", e => { S.tj = e.target.checked; saveS(); renderMem(); });
 /* تقليب الصفحة: أول آية في الصفحة اللي بعدها/قبلها */
 function goPage(dir) {
@@ -1971,7 +1933,6 @@ function closeSheets() {
   $("#scrim").classList.remove("on");
   $("#ayahSheet").classList.remove("on");
   $("#tafsirSheet").classList.remove("on");
-  const es = $("#errSheet"); if (es) es.classList.remove("on");
 }
 function sheetAyahIdx() {
   if (sheetIdx >= 0) return sheetIdx;
