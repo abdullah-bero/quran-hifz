@@ -64,7 +64,6 @@ select{font:inherit;font-size:14px;padding:9px 12px;border-radius:12px;backgroun
 .mem-ayah{font-size:calc(30px * var(--fs));line-height:2.05;text-align:center;transition:color .2s}
 .w{transition:filter .35s ease,opacity .35s ease,color .2s}
 .w.hid{visibility:hidden;user-select:none}
-.w.on{color:var(--accent)}
 .w.err{color:#e05252;position:relative}
 .w.err::after{content:"";position:absolute;top:-.3em;left:50%;transform:translateX(-50%);width:5px;height:5px;border-radius:50%;background:#e05252}
 .fayah.done .anum{color:var(--accent);border-color:currentColor}
@@ -1989,7 +1988,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1648";
+const BUILD_ID = "1212.1652";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
@@ -2540,8 +2539,23 @@ async function selfTest() {
   loadSurah(QURAN.findIndex(s => s.n === 112));
   aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear(); renderMem();
   feedHeard("قل هو");
-  const shown = [...document.querySelectorAll("#fayah-0 .w.on")].length;
+  const shown = [...document.querySelectorAll("#fayah-0 .w")].filter(w => !w.classList.contains("hid")).length;
+  const colored = [...document.querySelectorAll("#fayah-0 .w.on")].length;
   ok("كلمة كلمة: كلمتين ظهروا والآية لسه مقفولة", aIdx === 0 && shown === 2, `aIdx=${aIdx} shown=${shown}`);
+  ok("كلمة كلمة: لون على الكلمة الحالية بس", colored === 1, "colored=" + colored);
+
+  /* الغلط: التسميع يقف على الكلمة الغلط، والنقطة الحمراء عليها، وبعد التصحيح يكمل لوحده */
+  loadSurah(QURAN.findIndex(s => s.n === 112));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear(); sessionStarted = true; mistake = null; renderMem();
+  feedHeard("قل هو الله احد");
+  feedHeard("قل هو الله احد الله الصمد");
+  const aBefore = aIdx;
+  feedHeard("قل هو الله احد الله الصمد لم يلد كتاب جديد");
+  ok("الغلط: التسميع وقف ومشييش للآية اللي بعدها", aIdx === aBefore && !!mistake, "aIdx=" + aIdx + " before=" + aBefore + " mistake=" + JSON.stringify(mistake));
+  ok("الغلط: علامة حمراء على الكلمة", !!document.querySelector("#fayah-" + aIdx + " .w.err"), "err=" + document.querySelectorAll(".w.err").length);
+  feedHeard("قل هو الله احد الله الصمد لم يلد ولم يولد ولم يكن له كفوا احد");
+  ok("الغلط: بعد التصحيح كمّل لوحده", !mistake && aIdx > aBefore, "aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
+  sessionStarted = false; mistake = null;
   feedHeard("قل هو الله احد");
   ok("كلمة كلمة: الآية تتكمل بآخر كلمة", aIdx === 1, `aIdx=${aIdx}`);
 
