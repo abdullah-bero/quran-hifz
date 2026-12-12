@@ -13,7 +13,18 @@ async function notifyShell() {
 }
 
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(V).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    const c = await caches.open(V);
+    await c.addAll(CORE);
+    try {
+      const hit = await c.match("./index.html");
+      if (hit && !hit.headers.get("x-cached-at")) {
+        const blob = await hit.blob();
+        await c.put("./index.html", new Response(blob, { headers: { "content-type": "text/html; charset=utf-8", "x-cached-at": String(Date.now()) } }));
+      }
+    } catch (_) {}
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", e => {
@@ -78,23 +89,34 @@ self.addEventListener("fetch", e => {
       e.respondWith((async () => {
         const cache = await caches.open(V);
         const cached = await cache.match("./index.html");
-        /* لازم نعمل طلب جديد بالرابط: fetch(req) على طلب تنقّل بيرمي خطأ في المتصفح */
+        /* الكاش بيتكتب ومعه وقت تخزينه، عشان مايفضلش يقدّم نسخة قديمة أكتر من ١٠ دقايق */
+        const stamp = cached ? +(cached.headers.get("x-cached-at") || 0) : 0;
+        const stillFresh = cached && stamp && (Date.now() - stamp < 10 * 60 * 1000);
+        const save = async r => {
+          try {
+            const blob = await r.clone().blob();
+            await cache.put("./index.html", new Response(blob, {
+              headers: { "content-type": "text/html; charset=utf-8", "x-cached-at": String(Date.now()) }
+            }));
+          } catch (_) {}
+        };
         const netP = fetch(req.url, { cache: "no-store", credentials: "same-origin" }).then(async r => {
           if (r && r.ok) {
             try {
               const fresh = await r.clone().text();
               const old = cached ? await cached.clone().text() : "";
               if (!old || old !== fresh) {
-                await cache.put("./index.html", r.clone());     /* نكتب بس لو اتغيّر */
+                await save(r);                                /* نكتب بس لو اتغيّر */
                 if (old) notifyShell();
               }
             } catch (_) {}
           }
           return r;
         }).catch(() => null);
-        if (cached) { netP; return cached; }          /* فتح فوري من الكاش */
-        const r = await netP;
-        return r || new Response("أوفلاين", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
+        if (stillFresh) { netP; return cached; }              /* فتح فوري من الكاش */
+        const r = await netP;                                  /* الكاش قديم: الشبكة الأول */
+        if (r && r.ok) { await save(r); return r; }
+        return cached || r || new Response("أوفلاين", { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
       })());
       return;
     }
