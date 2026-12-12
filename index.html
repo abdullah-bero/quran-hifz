@@ -2002,7 +2002,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1658";
+const BUILD_ID = "1212.1700";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
@@ -2569,7 +2569,10 @@ async function selfTest() {
   ok("الغلط: علامة حمراء على الكلمة", !!document.querySelector("#fayah-" + aIdx + " .w.err"), "err=" + document.querySelectorAll(".w.err").length);
   feedHeard("قل هو الله احد الله الصمد لم يلد ولم يولد ولم يكن له كفوا احد");
   ok("الغلط: بعد التصحيح كمّل لوحده", !mistake && aIdx > aBefore, "aIdx=" + aIdx + " mistake=" + JSON.stringify(mistake));
-  sessionStarted = false; mistake = null;
+  /* نرجّع الحالة زي ما كانت عشان الاختبار اللي بعده */
+  loadSurah(QURAN.findIndex(s => s.n === 112));
+  aIdx = 0; consumedPos = 0; sessionRaw = ""; PROG[112] = []; sessionDone.clear();
+  sessionStarted = false; mistake = null; lastMismatch = null; lastHeardLen = 0; renderMem();
   feedHeard("قل هو الله احد");
   ok("كلمة كلمة: الآية تتكمل بآخر كلمة", aIdx === 1, `aIdx=${aIdx}`);
 
