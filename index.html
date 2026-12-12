@@ -447,6 +447,7 @@ function normalizeAr(input) {
   s = s.replace(/\u0629/g, "\u0647");       // ة -> ه
   s = s.replace(/\u0621/g, "");             // ء تُحذف
   s = s.replace(/[^\u0621-\u064A\s]/g, " "); // أي رمز غير حرف عربي -> مسافة
+  s = s.replace(/\u0627\u0627/g, "\u0627 \u0627");  // «ياايها» -> «يا ايها»
   return s.replace(/\s+/g, " ").trim();
 }
 function tokenize(text) {
@@ -707,19 +708,26 @@ function wordMatch(heard, target) {
 
 /* أطول بداية من الآية تتطابق بالترتيب داخل الكلام، مع السماح بتخطي كلمات مش مفهومة */
 function matchProgress(targetWords, heardWords, from) {
-  let ti = 0, hi = from, matched = 0, lastHi = -1, firstHi = -1, skip = 0;
-  /* مايعدّيش أكتر من ٣ كلمات مسموعة مش متطابقة ورا بعض —
-     الجشع القديم كان بيقفز أي عدد فتلاقي كلمات متطابقة في آخر آية طويلة وتلخبط التتبع */
   const MAX_SKIP = 3;
-  while (ti < targetWords.length && hi < heardWords.length) {
-    if (wordMatch(heardWords[hi], targetWords[ti])) {
-      if (firstHi < 0) firstHi = hi;
-      matched++; lastHi = hi; ti++; hi++; skip = 0;
-    } else if (skip < MAX_SKIP) { skip++; hi++; }
-    else break;
+  /* بنجرّب أكتر من نقطة بداية: لو المستخدم قال استعاذة أو كرر كلام قبل الآية،
+     البداية الثابتة كانت بترجّع صفر والآية تفضل مقفولة. */
+  const startLimit = Math.min(heardWords.length - 1, from + 6);
+  let best = { matched: 0, endIdx: from, span: 0, firstHi: -1, lastHi: -1 };
+  for (let st = from; st <= startLimit; st++) {
+    let ti = 0, hi = st, matched = 0, lastHi = -1, firstHi = -1, skip = 0;
+    while (ti < targetWords.length && hi < heardWords.length) {
+      if (wordMatch(heardWords[hi], targetWords[ti])) {
+        if (firstHi < 0) firstHi = hi;
+        matched++; lastHi = hi; ti++; hi++; skip = 0;
+      } else if (skip < MAX_SKIP) { skip++; hi++; }
+      else break;
+    }
+    if (matched > best.matched) {
+      best = { matched, endIdx: lastHi >= 0 ? lastHi + 1 : st, span: lastHi - firstHi + 1, firstHi, lastHi };
+    }
+    if (best.matched >= targetWords.length) break;
   }
-  const endIdx = lastHi >= 0 ? lastHi + 1 : from;
-  return { matched, endIdx, span: lastHi - firstHi + 1, firstHi, lastHi };
+  return best;
 }
 
 /* البحث عن الآية اللي بتتقرأ: نقارن آخر الكلمات ببداية كل آية في السورة */
@@ -727,14 +735,14 @@ let lastLocate = 0, locateCand = -1, locateHits = 0;
 function locateAyah(words) {
   const total = curSurah().ayahs.length;
   const tail = words.slice(-14);
-  let best = -1, score = 0;
+  let best = -1, score = 0, span = 0;
   for (let i = 0; i < total; i++) {
     const t = ayahNorm(i);
     if (!t.length) continue;
     const r = matchProgress(t, tail, 0);
-    if (r.matched > score) { score = r.matched; best = i; }
+    if (r.matched > score) { score = r.matched; best = i; span = r.span; }
   }
-  return { best, score };
+  return { best, score, span };
 }
 
 /* ---------- التقدم ---------- */
@@ -949,10 +957,14 @@ function feedHeard(rawText) {
     const isMuq0 = !!ay0 && ay0.t.trim().split(/\s+/).length === 1 && MUQ.has(normalizeAr(ay0.t));
     let res;
     if (isMuq0) {
-      const tailM = expandMuq(mergeLetterNames(words.slice(Math.max(0, consumedPos))));
-      let k = 0;
-      for (const ch of tailM) { if (k < target.length && ch === target[k]) k++; }
-      res = { matched: k, endIdx: words.length, lastHi: words.length - 1, firstHi: 0, span: words.length };
+      const base = Math.max(0, consumedPos);
+      const tailM = expandMuq(mergeLetterNames(words.slice(base)));
+      let k = 0, lastW = -1, started = false;
+      for (let w = 0; w < tailM.length; w++) {
+        if (tailM[w] === target[k]) { started = true; k++; lastW = w; if (k >= target.length) break; }
+        else if (started) break;                 /* لازم الحروف متتالية */
+      }
+      res = { matched: k, endIdx: lastW >= 0 ? base + lastW + 1 : base, lastHi: lastW >= 0 ? base + lastW : -1, firstHi: base, span: k };
     } else {
       res = matchProgress(target, words, consumedPos);
     }
@@ -961,7 +973,7 @@ function feedHeard(rawText) {
        من غير ما نستنى أول كلمات الآية اللي بعدها (كان ده سبب التأخير) */
     const lastOnPage = aIdx + 1 >= total || pageOf(aIdx + 1) !== pageOf(aIdx);
     const lastWordDone = res.lastHi >= 0 && res.lastHi === words.length - 1;
-    const nearEnd = lastOnPage && need > 1 && res.matched >= need - 1 && lastWordDone;
+    const nearEnd = lastOnPage && need >= 3 && res.matched >= need - 1 && lastWordDone;
     if (res.matched >= need || nearEnd) {
       openAyah(aIdx);
       consumedPos = res.endIdx;
@@ -997,7 +1009,8 @@ function feedHeard(rawText) {
       const hit = locateAyah(words);
       /* مفيش رجوع لورا أبدًا، ومحتاج تأكيد مرتين على نفس الآية قبل ما ننقل التظليل */
       /* لازم ٤ كلمات متتالية متطابقة من أول الآية، ومفيش رجوع لورا */
-      if (hit.best > aIdx && hit.score >= 4) {
+      /* لازم الكلمات اللي طابقت تكون متتالية، مش كلمات شائعة مبعترة */
+      if (hit.best > aIdx && hit.score >= 4 && hit.span === hit.score) {
         document.getElementById("fayah-" + aIdx)?.classList.remove("cur");
         aIdx = hit.best;
         /* الكلام المسموع لسه فيه كل اللي اتقرأ قبل كده:
@@ -1935,7 +1948,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1518";
+const BUILD_ID = "1212.1525";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
