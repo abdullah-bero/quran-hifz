@@ -927,7 +927,7 @@ function advanceView(from) {
   if (!cur) return false;
   if (renderedPage >= 0 && pageOf(aIdx) !== renderedPage) return false;   /* صفحة جديدة: نرسم */
   const prev = document.getElementById("fayah-" + from);
-  if (prev && prev !== cur) { prev.classList.remove("blind", "cur"); prev.classList.add("done"); }
+  if (prev && prev !== cur && sessionDone.has(from)) { prev.classList.remove("blind", "cur"); prev.classList.add("done"); }
   document.querySelectorAll(".fayah.cur").forEach(e => { if (e !== cur) e.classList.remove("cur"); });
   cur.classList.remove("blind");
   cur.classList.add("cur");
@@ -948,7 +948,7 @@ function feedHeard(rawText) {
   const words = normWords(rawText);   /* من غير دمج أسماء الحروف: «يا» كلمة عادية */
   if (words.length < consumedPos) consumedPos = 0;
   const total = curSurah().ayahs.length;
-  let opened = 0;
+  let opened = 0, jumps = 0;
   while (aIdx < total) {
     const target = curNorm();
     /* الآية المقطعة (الم، كهيعص…): نقارن حروفها باللي اتسمع.
@@ -999,6 +999,7 @@ function feedHeard(rawText) {
         }
       }
       if (!jumped) break;
+      if (++jumps >= 1) break;      /* قفزة واحدة بالكتير لكل نتيجة */
     }
   }
   // مفيش حاجة اتطابقت: ندوّر على الآية اللي هو بيقراها فعلًا في السورة كلها
@@ -1948,7 +1949,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1525";
+const BUILD_ID = "1212.1542";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
