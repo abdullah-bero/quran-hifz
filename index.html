@@ -795,7 +795,7 @@ function scheduleNextSurah() {
 }
 
 /* ---------- عرض السورة كصفحة متصلة ---------- */
-let mistake = null;          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
+let mistake = null, lastMismatch = null, lastHeardLen = 0;          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
 let sessionStarted = false;   /* أول ما يفتح التطبيق: النص ظاهر — الإخفاء يبدأ لما هو يبدأ التسميع */
 function ayahHTML(i) {
   const toks = ayahTokens(i);
@@ -965,7 +965,7 @@ function feedHeard(rawText) {
       paintPartial(); renderProg();
       return { opened: 0, aIdx, frozen: true };
     }
-    mistake = null;
+    mistake = null; lastMismatch = null;
     micState("ok", "بيسمع… كمّل");
   }
   const total = curSurah().ayahs.length;
@@ -1050,12 +1050,26 @@ function feedHeard(rawText) {
     const from = lastRes.lastHi >= 0 ? lastRes.lastHi + 1 : consumedPos;
     const tailW = words.slice(from);
     const want = tgt[lastRes.matched];
-    if (want && tailW.length >= 2 && tailW[0].length >= 3 && tailW[1].length >= 3 && !wordMatch(tailW[0], want)) {
-      mistake = { i: aIdx, k: lastRes.matched, heard: tailW[0] };
-      $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
-      micState("err", "غلط في الكلمة دي — صحّح وكمّل");
+    const w0 = tailW[0] || "", w1 = tailW[1] || "";
+    if (want && w0.length >= 3 && !wordMatch(w0, want)) {
+      /* كلمتين ورا بعض مش متطابقة = غلط مؤكد.
+         أو كلمة واحدة طويلة (٤ حروف وأكتر) ظهرت في نتيجتين ورا بعض = غلط مؤكد برضه.
+         كده بنوقف عند أول كلمة غلط بدل ما نستنى الكلمة اللي بعدها. */
+      const pair = tailW.length >= 2 && w1.length >= 3;
+      const stable = !!(lastMismatch && lastMismatch.k === lastRes.matched && lastMismatch.w === w0);
+      /* كلمة جديدة (النص كبر) وطويلة (٤ حروف وأكتر) = نوقف فورًا من غير ما نستنى اللي بعدها */
+      const fresh = words.length > lastHeardLen && w0.length >= 4;
+      if (pair || fresh || (w0.length >= 4 && stable)) {
+        mistake = { i: aIdx, k: lastRes.matched, heard: w0 };
+        $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
+        micState("err", "غلط في الكلمة دي — صحّح وكمّل");
+      }
+      lastMismatch = { k: lastRes.matched, w: w0 };
+    } else {
+      lastMismatch = null;
     }
   }
+  lastHeardLen = words.length;
   if (aIdx !== idxAtStart && !advanceView(idxAtStart)) renderMem();
   /* اللي خلص رجع ظاهر، واللي جاي مش معروض */
   const cur = document.getElementById("fayah-" + aIdx);
@@ -1695,7 +1709,7 @@ function setMode(m) {
 }
 
 function loadSurah(i) {
-  sIdx = i; mistake = null; consumedPos = 0; sessionRaw = ""; clearAyahCache();
+  sIdx = i; mistake = null; lastMismatch = null; consumedPos = 0; sessionRaw = ""; clearAyahCache();
   $("#surahSel").value = i;
   if (mode === "listen") { hardStopAll(); lisIdx = 0; renderLis(); warmListen(0); }
   else {
@@ -1988,7 +2002,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1652";
+const BUILD_ID = "1212.1658";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
