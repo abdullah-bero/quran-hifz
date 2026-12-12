@@ -795,7 +795,7 @@ function scheduleNextSurah() {
 }
 
 /* ---------- عرض السورة كصفحة متصلة ---------- */
-let mistake = null, lastMismatch = null, lastHeardLen = 0;          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
+let mistake = null, lastMismatch = null, lastHeardLen = 0, lastLastWord = "";          /* {i: رقم الآية, k: رقم الكلمة} — التسميع واقف لحد ما تتصحح */
 let sessionStarted = false;   /* أول ما يفتح التطبيق: النص ظاهر — الإخفاء يبدأ لما هو يبدأ التسميع */
 function ayahHTML(i) {
   const toks = ayahTokens(i);
@@ -954,6 +954,8 @@ function feedHeard(rawText) {
   sessionRaw = rawText;
   $("#heardText").textContent = rawText;
   const words = normWords(rawText);   /* من غير دمج أسماء الحروف: «يا» كلمة عادية */
+  const prevLastWord = lastLastWord;
+  lastLastWord = words.length ? words[words.length - 1] : "";
   if (words.length < consumedPos) consumedPos = 0;
   /* فيه غلطة واقفة: مانكمّلش لحد ما الكلمة الصح تتقال */
   if (mistake) {
@@ -1059,7 +1061,10 @@ function feedHeard(rawText) {
       const stable = !!(lastMismatch && lastMismatch.k === lastRes.matched && lastMismatch.w === w0);
       /* كلمة جديدة (النص كبر) وطويلة (٤ حروف وأكتر) = نوقف فورًا من غير ما نستنى اللي بعدها */
       const fresh = words.length > lastHeardLen && w0.length >= 4;
-      if (pair || fresh || (w0.length >= 4 && stable)) {
+      /* كلمة اتكمّلت دلوقتي (كانت ناقصة في النتيجة اللي فاتت) وطويلة ومش مطابقة = غلط فورًا */
+      const completed = w0 === words[words.length - 1] && !!prevLastWord &&
+        w0.length > prevLastWord.length && w0.indexOf(prevLastWord) === 0;
+      if (pair || fresh || completed || (w0.length >= 4 && stable)) {
         mistake = { i: aIdx, k: lastRes.matched, heard: w0 };
         $("#memHint").textContent = "غلط — صحّح الكلمة وكمّل";
         micState("err", "غلط في الكلمة دي — صحّح وكمّل");
@@ -2002,7 +2007,7 @@ async function downloadTafsir() {
 }
 
 /* ---------- إشارة النسخة + تحديث الـSW تلقائيًا ---------- */
-const BUILD_ID = "1212.1700";
+const BUILD_ID = "1212.1712";
 function showVer() {
   const el = $("#verLine");
   if (el) el.textContent = `نسخة 3.2 · بناء ${BUILD_ID} · نص تنزيل العثماني`;
